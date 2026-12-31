@@ -39,21 +39,28 @@ jobs:
         run: >
           pyinstaller escritorio.py --onefile --console --noconfirm --name Jornada40 --icon assets/jornada40.ico
           --add-data "web/dist;web/dist" --collect-submodules uvicorn --collect-submodules app --collect-data tzdata
+          --collect-all reportlab
       - name: Probar que el ejecutable funciona
         shell: pwsh
         run: |
           $env:JORNADA_SIN_NAVEGADOR = "1"
           $env:JORNADA_PUERTO = "8899"
           $env:JORNADA_DB = "$env:RUNNER_TEMP\prueba.sqlite3"
-          $p = Start-Process -FilePath dist\Jornada40.exe -PassThru
+          $p = Start-Process -FilePath dist\Jornada40.exe -PassThru -RedirectStandardOutput "$env:RUNNER_TEMP\salida.txt" -RedirectStandardError "$env:RUNNER_TEMP\errores.txt"
           $ok = $false
           for ($i = 0; $i -lt 60; $i++) {
             Start-Sleep -Seconds 2
             try { $s = Invoke-RestMethod http://127.0.0.1:8899/api/salud; $ok = $true; break } catch {}
           }
-          if (-not $ok) { Stop-Process -Id $p.Id -Force; throw "El programa no arrancó" }
+          if (-not $ok) {
+            Get-Content "$env:RUNNER_TEMP\salida.txt" -ErrorAction SilentlyContinue
+            Get-Content "$env:RUNNER_TEMP\errores.txt" -ErrorAction SilentlyContinue
+            Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+            throw "El programa no arrancó"
+          }
+          $pdf = Invoke-WebRequest "http://127.0.0.1:8899/api/estado" -UseBasicParsing
           $html = Invoke-WebRequest http://127.0.0.1:8899/ -UseBasicParsing
-          Stop-Process -Id $p.Id -Force
+          Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
           if ($html.Content -notmatch "Jornada 40") { throw "No se sirve la interfaz" }
       - name: Publicar en Releases
         shell: bash
