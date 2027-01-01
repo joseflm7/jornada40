@@ -230,3 +230,14 @@ hr { border: 0; border-top: 1px solid var(--linea); margin: .3rem 0; }
   .reloj .hora { font-size: 3rem; }
 }
 @media (prefers-reduced-motion: reduce) { .giro { animation-duration: 3s; } .cuenta i { animation: none; } }
+
+/* Riesgo de multa y cruce con la nómina */
+.riesgo-cabeza { display: flex; align-items: center; gap: .6rem; flex-wrap: wrap; }
+.riesgo-cabeza h2 { margin: 0; font-size: 1.05rem; flex: 1; }
+.riesgo-n { color: var(--tinta-3); font-size: .9rem; white-space: nowrap; }
+.tarjeta.riesgo p { margin: .45rem 0; }
+.barra-tabla { display: flex; justify-content: space-between; align-items: center; gap: .6rem; flex-wrap: wrap; padding: .7rem .9rem; border-bottom: 1px solid var(--linea); }
+.barra-tabla .pestanas { margin: 0; }
+.sin-corte { white-space: nowrap; }
+.tabla-cruce td:nth-child(2) { min-width: 170px; }
+.tabla-cruce td:last-child { min-width: 320px; }

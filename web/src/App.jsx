@@ -8,6 +8,8 @@ import Tarjeta from './paginas/Tarjeta.jsx'
 import Aclaraciones from './paginas/Aclaraciones.jsx'
 import Reportes from './paginas/Reportes.jsx'
 import Cumplimiento from './paginas/Cumplimiento.jsx'
+import Riesgo from './paginas/Riesgo.jsx'
+import Nomina from './paginas/Nomina.jsx'
 import Centros from './paginas/Centros.jsx'
 import Ajustes from './paginas/Ajustes.jsx'
 import Kiosco from './paginas/Kiosco.jsx'
@@ -19,6 +21,8 @@ const PAGINAS = [
   { ruta: 'personas', texto: 'Personas', C: Personas, icono: 'M16 19v-1a4 4 0 0 0-4-4H7a4 4 0 0 0-4 4v1M9.5 10a3 3 0 1 0 0-6a3 3 0 0 0 0 6M21 19v-1a4 4 0 0 0-3-3.9M16 4.1a3 3 0 0 1 0 5.8' },
   { ruta: 'aclaraciones', texto: 'Aclaraciones', C: Aclaraciones, icono: 'M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12', globo: true },
   { ruta: 'reportes', texto: 'Reportes', C: Reportes, icono: 'M4 20V10M10 20V4M16 20v-7M22 20H2' },
+  { ruta: 'riesgo', texto: 'Riesgo de multa', C: Riesgo, icono: 'M12 9v4M12 17h.01M10.3 3.9L1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0' },
+  { ruta: 'nomina', texto: 'Nómina y checadores', C: Nomina, icono: 'M4 4h16v16H4zM4 9h16M9 9v11' },
   { ruta: 'cumplimiento', texto: 'Cumplimiento', C: Cumplimiento, icono: 'M12 3l7 3v5c0 4.5-3 8.3-7 10c-4-1.7-7-5.5-7-10V6zM9 12l2 2l4-4' },
   { ruta: 'centros', texto: 'Pantallas y centros', C: Centros, icono: 'M3 5h18v11H3zM8 20h8M12 16v4' },
   { ruta: 'ajustes', texto: 'Ajustes', C: Ajustes, icono: 'M12 15a3 3 0 1 0 0-6a3 3 0 0 0 0 6M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-2.9 1.2V21a2 2 0 1 1-4 0v-.1A1.7 1.7 0 0 0 7 19.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1A1.7 1.7 0 0 0 3 13.6H3a2 2 0 1 1 0-4h.1A1.7 1.7 0 0 0 4.7 7l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1A1.7 1.7 0 0 0 10.4 3V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 2.9 1.2l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0 1.5 2.9H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1' },
