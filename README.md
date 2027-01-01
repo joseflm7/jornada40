@@ -27,6 +27,16 @@ Aplica la jornada semanal de cada año (48 h en 2026, 46 en 2027, 44 en 2028, 42
 
 ![Tarjeta de tiempo](docs/tarjeta.png)
 
+## Para empresas grandes: la capa de cumplimiento
+
+Las empresas de 251 personas o más están obligadas desde el 1 de mayo de 2027, y casi todas ya tienen checador y sistema de nómina. Jornada 40 no les pide cambiar nada:
+
+| Lo que les preocupa | Qué hace Jornada 40 |
+|---|---|
+| Ya tenemos checador de huella o rostro | Importa el reporte de registros (ZKTeco `attlog.dat`, Hikvision, Anviz, CSV o Excel): cada marcaje entra al libro inalterable con la huella SHA-256 del archivo original, que se conserva como evidencia. Arma los turnos solo, incluidos los nocturnos que cruzan la medianoche, y no duplica nada si el archivo se sube dos veces |
+| ¿Lo que pagamos de horas extra coincide con lo registrado? | **Cruce con la nómina timbrada**: lee los XML del CFDI de nómina 1.2 (percepción 019, horas dobles y triples) y los compara semana por semana con el registro. Señala lo pagado de menos (con monto estimado), lo pagado sin soporte, las horas extra que no aparecen en ningún recibo y los recibos de personas que no están en el registro |
+| ¿Qué tan expuestos estamos? | **Riesgo de multa**: tablero para dirección con lo que observaría una inspección (personas sin registro, sin convenio para la prueba plena, horas por encima de los límites de los arts. 66 y 68, menores con horas extra, aclaraciones vencidas, pagos que no cuadran), por centro de trabajo, con la multa del art. 994 fr. IV Bis en pesos |
+
 ## Para quién
 
 - **Empresas** con uno o varios centros de trabajo.
@@ -51,14 +61,14 @@ Aplica la jornada semanal de cada año (48 h en 2026, 46 en 2027, 44 en 2028, 42
 
 ```bash
 pip install -r requirements-dev.txt
-python -m pytest -q                       # 16 pruebas
+python -m pytest -q                       # 26 pruebas
 cd web && npm ci && npm run build && cd ..
 python escritorio.py                      # http://127.0.0.1:8840
 ```
 
 Datos de demostración (todo ficticio): `JORNADA_DB=demo.sqlite3 python scripts/demo.py` y entra con `demo@jornada40.mx` / `demostracion-2027`.
 
-**Tecnología:** Python, FastAPI, SQLite (WAL, disparadores de inalterabilidad), ReportLab para PDF y QR, React + Vite. Seguridad: contraseñas y PIN con scrypt, bloqueo por intentos fallidos, cookies HttpOnly, cabecera anti-CSRF, códigos QR firmados con HMAC por empresa.
+**Tecnología:** Python, FastAPI, SQLite (WAL, disparadores de inalterabilidad), ReportLab para PDF y QR, openpyxl para los Excel de los checadores, React + Vite. Seguridad: contraseñas y PIN con scrypt, bloqueo por intentos fallidos, cookies HttpOnly, cabecera anti-CSRF, códigos QR firmados con HMAC por empresa.
 
 ## Aviso
 
