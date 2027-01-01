@@ -64,4 +64,4 @@ Datos de demostración (todo ficticio): `JORNADA_DB=demo.sqlite3 python scripts/
 
 Jornada 40 ayuda a cumplir, pero no es asesoría legal. Las plantillas de convenio y aviso de privacidad deben revisarse con un abogado o contador laboral. Si la autoridad cambia algún límite, se actualiza en `app/reglas.py`.
 
-Proyecto de [José Francisco López Macías](https://joseflm7.github.io) · New Era Digital.
+Proyecto de [José Francisco López Macías](https://joseflm7.github.io) · New Era Solutions.
