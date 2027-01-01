@@ -63,3 +63,9 @@ def obligacion(trabajadores: int) -> dict:
                              f"{['enero','febrero','marzo','abril','mayo','junio','julio','agosto','septiembre','octubre','noviembre','diciembre'][fecha.month-1]}"
                              f" de {fecha.year}."}
     raise AssertionError
+
+
+# Multa por no llevar el registro electrónico o no entregarlo a la autoridad (LFT art. 994 fr. IV Bis)
+MULTA_REGISTRO_UMA = (250, 5000)
+# Valor diario de la UMA publicado por el INEGI para 2026 (vigente hasta el 31 de enero de 2027). Actualízalo cada febrero.
+UMA = {"valor": 117.31, "vigencia": "2026 (hasta el 31 de enero de 2027)"}

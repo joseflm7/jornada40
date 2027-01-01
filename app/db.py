@@ -122,6 +122,37 @@ CREATE TABLE IF NOT EXISTS aclaraciones (
     resuelta TEXT,
     resuelta_por TEXT
 );
+CREATE TABLE IF NOT EXISTS nominas (
+    id TEXT PRIMARY KEY,
+    empresa_id TEXT NOT NULL REFERENCES empresas(id),
+    uuid TEXT NOT NULL,                                -- folio fiscal del CFDI de nómina
+    empleado_id TEXT REFERENCES empleados(id),
+    curp TEXT NOT NULL DEFAULT '',
+    num_empleado TEXT NOT NULL DEFAULT '',
+    nombre TEXT NOT NULL DEFAULT '',
+    rfc_emisor TEXT NOT NULL DEFAULT '',
+    fecha_pago TEXT NOT NULL DEFAULT '',
+    inicio TEXT NOT NULL,
+    fin TEXT NOT NULL,
+    dobles REAL NOT NULL DEFAULT 0,
+    triples REAL NOT NULL DEFAULT 0,
+    simples REAL NOT NULL DEFAULT 0,
+    importe_extra REAL NOT NULL DEFAULT 0,
+    huella TEXT NOT NULL,                              -- SHA-256 del XML original
+    importado TEXT NOT NULL,
+    UNIQUE (empresa_id, uuid)
+);
+CREATE INDEX IF NOT EXISTS nominas_periodo ON nominas (empresa_id, inicio, fin);
+CREATE TABLE IF NOT EXISTS importaciones (          -- archivo original de un checador, se conserva como evidencia
+    id TEXT PRIMARY KEY,
+    empresa_id TEXT NOT NULL REFERENCES empresas(id),
+    nombre TEXT NOT NULL,
+    huella TEXT NOT NULL,
+    contenido BLOB NOT NULL,
+    marcajes INTEGER NOT NULL DEFAULT 0,
+    autor TEXT NOT NULL,
+    importado TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS sesiones (
     token_hash TEXT PRIMARY KEY,
     tipo TEXT NOT NULL CHECK (tipo IN ('usuario', 'empleado')),

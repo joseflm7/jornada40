@@ -11,12 +11,12 @@ import tempfile
 from pathlib import Path
 from typing import Literal
 
-from fastapi import Cookie, FastAPI, HTTPException, Request, Response
+from fastapi import Cookie, FastAPI, File, HTTPException, Request, Response, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import cadena, documentos, exporta, jornada, reglas, seguridad as S
+from . import cadena, checador, documentos, exporta, jornada, lector, nomina, reglas, seguridad as S
 from .db import ajuste, bd, nuevo_id
 from .tiempo import a_texto, ahora, ahora_utc, de_texto, inicio_semana
 
@@ -795,6 +795,206 @@ def respaldo(j40s: str | None = Cookie(None)):
     return FileResponse(tmp, filename=tmp.name, media_type="application/octet-stream")
 
 
+# ------------------------------------------------------------------ cruce con la nómina timbrada
+@app.post("/api/e/{eid}/nomina")
+async def importa_nomina(eid: str, archivos: list[UploadFile] = File(...), j40s: str | None = Cookie(None)):
+    """Recibe XML de CFDI de nómina (sueltos o en ZIP) y los guarda para cruzarlos con el registro."""
+    u = _usuario(j40s)
+    _solo_admin(u)
+    leidos, errores = [], []
+    total_bytes = 0
+    for a in archivos[:50]:
+        contenido = await a.read(60_000_001)
+        total_bytes += len(contenido)
+        if len(contenido) > 60_000_000 or total_bytes > 200_000_000:
+            raise HTTPException(413, "Los archivos son demasiado grandes. Súbelos en partes de hasta 60 MB.")
+        try:
+            partes = nomina.archivos(a.filename or "archivo.xml", contenido)
+        except nomina.ErrorNomina as e:
+            errores.append({"archivo": a.filename, "error": str(e)})
+            continue
+        for nombre, xml in partes:
+            try:
+                leidos += [(nombre, x) for x in nomina.lee_cfdi(xml)]
+            except nomina.ErrorNomina as e:
+                errores.append({"archivo": nombre, "error": str(e)})
+    nuevos = repetidos = otro_rfc = sin_persona = 0
+    with bd().tx() as c:
+        u = _sesion_usuario(c, j40s)
+        empresa = _empresa(c, u, eid)
+        por_curp, por_numero = {}, {}
+        for e in c.execute("SELECT id, curp, numero FROM empleados WHERE empresa_id=?", (eid,)):
+            if e["curp"]:
+                por_curp[e["curp"].upper()] = e["id"]
+            por_numero[e["numero"].strip()] = e["id"]
+        rfc = (empresa["rfc"] or "").upper()
+        huellas = []
+        for nombre, x in leidos:
+            if rfc and x["rfc_emisor"] and x["rfc_emisor"].upper() != rfc:
+                otro_rfc += 1
+                errores.append({"archivo": nombre, "error": f"Es de otro RFC ({x['rfc_emisor']}); súbelo en esa empresa."})
+                continue
+            emp_id = por_curp.get(x["curp"]) or por_numero.get(x["num_empleado"])
+            sin_persona += emp_id is None
+            cur = c.execute(
+                "INSERT OR IGNORE INTO nominas (id, empresa_id, uuid, empleado_id, curp, num_empleado, nombre, rfc_emisor,"
+                " fecha_pago, inicio, fin, dobles, triples, simples, importe_extra, huella, importado)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (nuevo_id(), eid, x["uuid"], emp_id, x["curp"], x["num_empleado"], x["nombre"], x["rfc_emisor"],
+                 x["fecha_pago"], x["inicio"], x["fin"], x["dobles"], x["triples"], x["simples"], x["importe_extra"],
+                 x["huella"], ahora_utc()))
+            if cur.rowcount:
+                nuevos += 1
+                huellas.append(x["huella"])
+            else:
+                repetidos += 1
+        if nuevos:   # queda constancia en el libro de qué nómina se cruzó y cuándo
+            cadena.agrega(c, eid, "nomina_importada", a_texto(ahora(empresa["zona"])), "web", u["id"], None,
+                          {"cfdi": nuevos, "huella_lote": nomina.hashlib.sha256("".join(sorted(huellas)).encode()).hexdigest(),
+                           "por": u["nombre"]})
+    return {"nuevos": nuevos, "repetidos": repetidos, "otro_rfc": otro_rfc, "sin_persona": sin_persona,
+            "errores": errores[:50], "total_errores": len(errores)}
+
+
+def _cruce(c, empresa: dict, desde: dt.date, hasta: dt.date) -> dict:
+    eid = empresa["id"]
+    cfdis = [dict(r) for r in c.execute("SELECT * FROM nominas WHERE empresa_id=? AND fin>=? AND inicio<=? "
+                                         "ORDER BY inicio, nombre", (eid, desde.isoformat(), hasta.isoformat()))]
+    empleados = {e["id"]: dict(e) for e in c.execute("SELECT * FROM empleados WHERE empresa_id=?", (eid,))}
+    if not cfdis:
+        return {"desde": desde.isoformat(), "hasta": hasta.isoformat(), "resumen": dict(nomina.RESUMEN_VACIO),
+                "filas": [], "sin_nomina_importada": True}
+    ini = min(dt.date.fromisoformat(x["inicio"]) for x in cfdis)
+    fin = max(dt.date.fromisoformat(x["fin"]) for x in cfdis)
+    semanas_de: dict[str, list[dict]] = {}
+
+    def semanas(emp: dict) -> list[dict]:
+        if emp["id"] not in semanas_de:
+            semanas_de[emp["id"]] = _informe(c, empresa, emp, ini - dt.timedelta(days=7), fin + dt.timedelta(days=7))["semanas"]
+        return semanas_de[emp["id"]]
+
+    filas, cubiertas = [], {}
+    for x in cfdis:
+        emp = empleados.get(x["empleado_id"])
+        a, b = dt.date.fromisoformat(x["inicio"]), dt.date.fromisoformat(x["fin"])
+        suyas = [s for s in semanas(emp) if nomina.semana_del_periodo(dt.date.fromisoformat(s["inicio"]), a, b)] if emp else []
+        if emp:
+            cubiertas.setdefault(emp["id"], set()).update(s["inicio"] for s in suyas)
+        reg = {"dobles": sum(s["dobles"] for s in suyas), "triples": sum(s["triples"] for s in suyas),
+               "semanas": [s["inicio"] for s in suyas]}
+        fila = nomina.compara(x, reg, emp)
+        fila.pop("huella", None)
+        filas.append(fila)
+    # Semanas con horas extra registradas que no aparecen en ninguna nómina importada (dentro de lo que sí se importó)
+    for emp in empleados.values():
+        if emp["exencion"] or (emp["baja"] and emp["baja"] < ini.isoformat()):
+            continue
+        for s in semanas(emp):
+            w = dt.date.fromisoformat(s["inicio"])
+            if s["dobles"] + s["triples"] <= nomina.TOLERANCIA or s["inicio"] in cubiertas.get(emp["id"], set()):
+                continue
+            if not nomina.semana_del_periodo(w, max(ini, desde), min(fin, hasta)):
+                continue
+            tarifa = nomina.tarifa_hora(emp)
+            filas.append({"tipo": "sin_nomina", "severidad": "alta", "empleado_id": emp["id"], "empleado": emp["nombre"],
+                          "num_empleado": emp["numero"], "curp": emp["curp"], "inicio": s["inicio"],
+                          "fin": (w + dt.timedelta(days=6)).isoformat(), "uuid": "", "dobles": 0, "triples": 0,
+                          "reg_dobles": s["dobles"], "reg_triples": s["triples"],
+                          "monto": round(tarifa * (2 * s["dobles"] + 3 * s["triples"]), 2) if tarifa else None,
+                          "texto": f"Hay {s['dobles'] + s['triples']:.1f} h extra registradas esta semana que no aparecen "
+                                   "en ningún recibo de nómina."})
+    orden = {"de_menos": 0, "sin_nomina": 1, "de_mas": 2, "sin_persona": 3, "cuadra": 4}
+    filas.sort(key=lambda f: (orden[f["tipo"]], f.get("empleado") or f.get("nombre") or "", f["inicio"]))
+    return {"desde": desde.isoformat(), "hasta": hasta.isoformat(), "resumen": nomina.resume(filas), "filas": filas,
+            "sin_nomina_importada": False}
+
+
+@app.post("/api/e/{eid}/checador")
+async def importa_checador(eid: str, archivo: UploadFile = File(...), confirmar: bool = False,
+                           j40s: str | None = Cookie(None)):
+    """Marcajes del checador que la empresa ya tiene (ZKTeco, Hikvision, Anviz, CSV o Excel).
+
+    Sin confirmar regresa una vista previa; con confirmar=true los agrega al libro y guarda el archivo original."""
+    u = _usuario(j40s)
+    _solo_admin(u)
+    contenido = await archivo.read(30_000_001)
+    if len(contenido) > 30_000_000:
+        raise HTTPException(413, "El archivo es demasiado grande. Exporta un periodo más corto.")
+    try:
+        leido = lector.lee(contenido, archivo.filename or "")
+    except lector.ArchivoInvalido as e:
+        raise HTTPException(400, str(e)) from e
+    huella = nomina.hashlib.sha256(contenido).hexdigest()
+    with bd().tx() as c:
+        u = _sesion_usuario(c, j40s)
+        empresa = _empresa(c, u, eid)
+        tz = ahora(empresa["zona"]).tzinfo
+        limite = ahora(empresa["zona"]) + dt.timedelta(minutes=5)
+        empleados = {checador.sin_ceros(e["numero"]): dict(e) for e in
+                     c.execute("SELECT id, numero, nombre FROM empleados WHERE empresa_id=?", (eid,))}
+        marcas = [(i, n, m.replace(tzinfo=tz) if m.tzinfo is None else m) for i, n, m in leido["marcas"]]
+        futuras = [m for m in marcas if m[2] > limite]
+        g = checador.agrupa([m for m in marcas if m[2] <= limite], empleados)
+        # Lo que ya está en el libro (mismo minuto y tipo) no se vuelve a agregar: subir el archivo dos veces es seguro
+        existentes = {(r["empleado_id"], r["tipo"], r["ocurrido"][:16]) for r in c.execute(
+            "SELECT empleado_id, tipo, ocurrido FROM registros WHERE empresa_id=? AND tipo IN "
+            "('entrada','salida','inicio_descanso','fin_descanso')", (eid,))}
+        nuevos = [a for a in g["actos"] if (a["empleado_id"], a["tipo"], a_texto(a["momento"])[:16]) not in existentes]
+        fechas = sorted(a["momento"] for a in g["actos"])
+        resumen = {"archivo": archivo.filename, "huella": huella, "columnas": leido["columnas"],
+                   "marcas_leidas": len(marcas), "ignoradas": leido["ignoradas"], "futuras": len(futuras),
+                   "personas": len({a["empleado_id"] for a in g["actos"]}), "actos": len(g["actos"]),
+                   "nuevos": len(nuevos), "ya_estaban": len(g["actos"]) - len(nuevos),
+                   "desconocidos": g["desconocidos"][:30], "total_desconocidos": len(g["desconocidos"]),
+                   "desde": a_texto(fechas[0])[:10] if fechas else None, "hasta": a_texto(fechas[-1])[:10] if fechas else None,
+                   "muestra": [{"empleado": a["empleado"], "tipo": a["tipo"], "momento": a_texto(a["momento"])}
+                               for a in nuevos[:12]],
+                   "confirmado": False}
+        if not confirmar:
+            return resumen
+        imp_id = nuevo_id()
+        c.execute("INSERT INTO importaciones (id, empresa_id, nombre, huella, contenido, marcajes, autor, importado)"
+                  " VALUES (?,?,?,?,?,?,?,?)", (imp_id, eid, (archivo.filename or "checador")[:120], huella, contenido,
+                                                len(nuevos), u["id"], ahora_utc()))
+        for a in nuevos:
+            cadena.agrega(c, eid, a["tipo"], a_texto(a["momento"]), "checador", u["id"], a["empleado_id"],
+                          {"importacion": imp_id, "archivo_huella": huella})
+        cadena.agrega(c, eid, "checador_importado", a_texto(ahora(empresa["zona"])), "web", u["id"], None,
+                      {"importacion": imp_id, "archivo": archivo.filename, "archivo_huella": huella, "marcajes": len(nuevos),
+                       "por": u["nombre"]})
+    return {**resumen, "confirmado": True, "importacion": imp_id}
+
+
+@app.get("/api/e/{eid}/nomina/cruce")
+def cruce_nomina(eid: str, desde: dt.date | None = None, hasta: dt.date | None = None, j40s: str | None = Cookie(None)):
+    with bd().tx(escritura=False) as c:
+        u = _sesion_usuario(c, j40s)
+        empresa = _empresa(c, u, eid)
+        hoy_ = ahora(empresa["zona"]).date()
+        d, h = _rango(desde or (hoy_ - dt.timedelta(days=90)), hasta, empresa["zona"])
+        return _cruce(c, empresa, d, h)
+
+
+@app.get("/api/e/{eid}/nomina/cruce.csv")
+def cruce_nomina_csv(eid: str, desde: dt.date | None = None, hasta: dt.date | None = None, j40s: str | None = Cookie(None)):
+    import csv
+    import io
+    datos = cruce_nomina(eid, desde, hasta, j40s)
+    f = io.StringIO()
+    w = csv.writer(f)
+    w.writerow(["Resultado", "Persona", "Num. empleado", "CURP", "Periodo inicio", "Periodo fin", "UUID",
+                "Dobles pagadas", "Triples pagadas", "Dobles registradas", "Triples registradas", "Monto estimado",
+                "Explicación"])
+    nombres = {"cuadra": "Cuadra", "de_menos": "Pagó de menos", "de_mas": "Pagó de más", "sin_persona": "Sin persona",
+               "sin_nomina": "Sin recibo"}
+    for x in datos["filas"]:
+        w.writerow([nombres[x["tipo"]], x.get("empleado") or x.get("nombre", ""), x.get("num_empleado", ""), x.get("curp", ""),
+                    x["inicio"], x["fin"], x.get("uuid", ""), x["dobles"], x["triples"], x["reg_dobles"], x["reg_triples"],
+                    "" if x.get("monto") is None else x["monto"], x["texto"]])
+    return Response("\ufeff" + f.getvalue(), media_type="text/csv; charset=utf-8",
+                    headers={"Content-Disposition": f'attachment; filename="cruce_nomina_{datos["desde"]}_{datos["hasta"]}.csv"'})
+
+
 # ------------------------------------------------------------------ cumplimiento y documentos
 @app.get("/api/e/{eid}/cumplimiento")
 def cumplimiento(eid: str, j40s: str | None = Cookie(None)):
@@ -853,6 +1053,121 @@ def cumplimiento(eid: str, j40s: str | None = Cookie(None)):
                        "triple_max": reglas.TRIPLE_MAX_SEMANA, "extra_dia": reglas.EXTRA_MAX_DIA,
                        "dias_extra": reglas.DIAS_EXTRA_MAX, "total_dia": reglas.TOTAL_MAX_DIA},
             "exenciones": reglas.EXENCIONES}
+
+
+@app.get("/api/e/{eid}/riesgo")
+def riesgo(eid: str, desde: dt.date | None = None, hasta: dt.date | None = None, j40s: str | None = Cookie(None)):
+    """Tablero para dirección: qué podría observar una inspección, a cuántas personas afecta y qué hacer."""
+    with bd().tx(escritura=False) as c:
+        u = _sesion_usuario(c, j40s)
+        empresa = _empresa(c, u, eid)
+        hoy_ = ahora(empresa["zona"]).date()
+        d, h = _rango(desde or (hoy_ - dt.timedelta(days=90)), hasta, empresa["zona"])
+        centros = {r["id"]: r["nombre"] for r in c.execute("SELECT id, nombre FROM centros WHERE empresa_id=?", (eid,))}
+        informes = _informes(c, empresa, d, h, None)
+        activos = [dict(e) for e in c.execute("SELECT * FROM empleados WHERE empresa_id=? AND baja IS NULL AND exencion=''", (eid,))]
+        aceptados = {r[0] for r in c.execute("SELECT DISTINCT empleado_id FROM registros WHERE empresa_id=? AND tipo='acepta_convenio'", (eid,))}
+        hace14 = (hoy_ - dt.timedelta(days=14)).isoformat()
+        con_marcas = {r[0] for r in c.execute("SELECT DISTINCT empleado_id FROM registros WHERE empresa_id=? AND ocurrido>=? AND "
+                                              "tipo IN ('entrada','salida')", (eid, hace14))}
+        con_incidencia = {r[0] for r in c.execute("SELECT DISTINCT empleado_id FROM registros WHERE empresa_id=? AND tipo='incidencia' "
+                                                  "AND json_extract(datos,'$.hasta')>=?", (eid, hace14))}
+        verif = cadena.verifica(c, eid)
+        hace15 = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=15)).isoformat()
+        vencidas = [dict(r) for r in c.execute("SELECT a.*, e.nombre FROM aclaraciones a JOIN empleados e ON e.id=a.empleado_id "
+                                               "WHERE a.empresa_id=? AND a.estado='abierta' AND a.creada<?", (eid, hace15))]
+        cruce = _cruce(c, empresa, d, h)
+        n = max(empresa["trabajadores_declarados"], len(activos))
+    oblig = reglas.obligacion(n)
+    obligada = bool(oblig["fecha"]) and oblig["fecha"] <= hoy_.isoformat()
+    multa = [round(x * reglas.UMA["valor"]) for x in reglas.MULTA_REGISTRO_UMA]
+
+    excesos: dict[str, list[dict]] = {"triples": [], "dia12": [], "extra_dia": [], "dias_extra": [], "menores": []}
+    for inf in informes:
+        e = inf["empleado"]
+        lugar = centros.get(e.get("centro_id"), "Sin centro")
+        for s in inf["semanas"]:
+            dias_s = [x for x in inf["dias_todos"] if s["inicio"] <= x["fecha"] <= (dt.date.fromisoformat(s["inicio"]) + dt.timedelta(days=6)).isoformat()]
+            ficha = {"empleado": e["nombre"], "centro": lugar, "semana": s["inicio"]}
+            if s["triples"] > reglas.TRIPLE_MAX_SEMANA:
+                excesos["triples"].append(ficha)
+            if any(x["trabajadas"] > reglas.TOTAL_MAX_DIA for x in dias_s):
+                excesos["dia12"].append(ficha)
+            if any(x.get("extra_dia", 0) > reglas.EXTRA_MAX_DIA for x in dias_s):
+                excesos["extra_dia"].append(ficha)
+            if sum(1 for x in dias_s if x.get("extra_dia", 0) > 0) > reglas.DIAS_EXTRA_MAX:
+                excesos["dias_extra"].append(ficha)
+            if e.get("menor") and s["extra"] > 0:
+                excesos["menores"].append(ficha)
+
+    def personas(fichas):
+        return sorted({f["empleado"] for f in fichas})
+
+    def por_centro(fichas):
+        cuenta: dict[str, int] = {}
+        for f in fichas:
+            cuenta[f["centro"]] = cuenta.get(f["centro"], 0) + 1
+        return dict(sorted(cuenta.items(), key=lambda x: -x[1]))
+
+    items = []
+
+    def item(clave, severidad, titulo, afectados, detalle, fundamento, accion, multa_rango=None, monto=None, centros_=None):
+        if afectados:
+            items.append({"clave": clave, "severidad": severidad, "titulo": titulo, "afectados": len(afectados),
+                          "nombres": afectados[:8], "detalle": detalle, "fundamento": fundamento, "accion": accion,
+                          "multa": multa_rango, "monto": monto, "por_centro": centros_ or {}})
+
+    if not verif["integra"]:
+        items.append({"clave": "integridad", "severidad": "critica", "titulo": "El libro de registros fue alterado",
+                      "afectados": 1, "nombres": [], "detalle": verif["problema"], "fundamento": "Disposiciones Séptima y Novena",
+                      "accion": "Restaura el último respaldo íntegro y revisa quién tuvo acceso a la base de datos.",
+                      "multa": multa, "monto": None, "por_centro": {}})
+    sin_registro = [e["nombre"] for e in activos if e["id"] not in con_marcas and e["id"] not in con_incidencia]
+    item("sin_registro", "critica" if obligada else "media", "Personas sin registro de jornada en los últimos 14 días",
+         sin_registro, ("La empresa ya está obligada: cada persona sin registro es un incumplimiento."
+                        if obligada else f"La obligación empieza el {oblig['fecha']}; conviene que ya registren."),
+         "LFT art. 132 fr. XXXIV y art. 994 fr. IV Bis", "Que registren en la pantalla del centro o con su celular, o "
+         "captura su incidencia (vacaciones, incapacidad) si no trabajaron.", multa if obligada else None)
+    sin_convenio = [e["nombre"] for e in activos if e["id"] not in aceptados]
+    item("convenio", "alta", "El registro no hace prueba plena para estas personas", sin_convenio,
+         "La ley dice que el registro hace prueba plena solo si la persona y la empresa lo acordaron. Sin convenio, en "
+         "una demanda pesa menos que el dicho de la persona.", "LFT art. 132 fr. XXXIV",
+         "Que acepten el convenio desde su celular (Mi jornada → Convenio).")
+    item("pago_de_menos", "alta", "Horas extra registradas que se pagaron de menos",
+         sorted({f["empleado"] for f in cruce["filas"] if f["tipo"] in ("de_menos", "sin_nomina")}),
+         f"{cruce['resumen']['horas_de_menos'] + cruce['resumen']['horas_sin_nomina']:.1f} h sin pagar según la nómina timbrada.",
+         "LFT arts. 66 a 68", "Revisa el cruce con la nómina y paga la diferencia en el siguiente periodo.",
+         monto=round(cruce["resumen"]["monto_de_menos"] + sum(f.get("monto") or 0 for f in cruce["filas"] if f["tipo"] == "sin_nomina"), 2))
+    item("pago_sin_registro", "media", "Horas extra pagadas que el registro no respalda",
+         sorted({f["empleado"] for f in cruce["filas"] if f["tipo"] == "de_mas"}),
+         "Pagos de horas extra sin soporte en el registro: en una revisión no hay cómo demostrarlos.",
+         "LFT art. 132 fr. XXXIV", "Corrige el registro con su motivo (si sí se trabajaron) o ajusta la nómina.")
+    item("triples", "alta", f"Más de {reglas.TRIPLE_MAX_SEMANA} horas al triple en una semana", personas(excesos["triples"]),
+         f"{len(excesos['triples'])} semanas-persona rebasan el máximo legal de tiempo extra.", "LFT art. 68",
+         "Reparte la carga o contrata apoyo: ese tiempo no se puede pedir aunque se pague.", centros_=por_centro(excesos["triples"]))
+    item("dia12", "alta", f"Días de más de {reglas.TOTAL_MAX_DIA} horas", personas(excesos["dia12"]),
+         f"{len(excesos['dia12'])} semanas-persona con algún día de más de {reglas.TOTAL_MAX_DIA} horas.", "LFT art. 68",
+         "Ajusta turnos: la ley no permite pasar de 12 horas en un día.", centros_=por_centro(excesos["dia12"]))
+    item("extra_dia", "media", f"Más de {reglas.EXTRA_MAX_DIA} horas extra en un día", personas(excesos["extra_dia"]),
+         f"{len(excesos['extra_dia'])} semanas-persona.", "LFT art. 66", "Limita el tiempo extra diario a 4 horas.",
+         centros_=por_centro(excesos["extra_dia"]))
+    item("dias_extra", "media", f"Horas extra en más de {reglas.DIAS_EXTRA_MAX} días de la semana", personas(excesos["dias_extra"]),
+         f"{len(excesos['dias_extra'])} semanas-persona.", "LFT art. 66", "Concentra el tiempo extra en un máximo de 4 días.",
+         centros_=por_centro(excesos["dias_extra"]))
+    item("menores", "critica", "Menores de edad con horas extra", personas(excesos["menores"]),
+         "La ley prohíbe el tiempo extra a menores de 18 años.", "LFT art. 178", "Suspende de inmediato el tiempo extra de estas personas.")
+    item("aclaraciones", "media", "Aclaraciones sin respuesta en 15 días", sorted({a["nombre"] for a in vencidas}),
+         f"{len(vencidas)} solicitudes vencidas.", "Disposición Sexta", "Respóndelas en Aclaraciones.")
+
+    orden = {"critica": 0, "alta": 1, "media": 2}
+    items.sort(key=lambda i: (orden[i["severidad"]], -i["afectados"]))
+    nivel = "critico" if any(i["severidad"] == "critica" for i in items) else "alto" if any(
+        i["severidad"] == "alta" for i in items) else "medio" if items else "bajo"
+    return {"desde": d.isoformat(), "hasta": h.isoformat(), "nivel": nivel, "obligacion": oblig, "obligada": obligada,
+            "trabajadores": n, "items": items, "uma": reglas.UMA, "multa_registro": {"uma": reglas.MULTA_REGISTRO_UMA, "pesos": multa},
+            "nomina_importada": not cruce["sin_nomina_importada"],
+            "aviso": "Estimación para priorizar, no asesoría legal. La multa del registro es la del art. 994 fr. IV Bis; "
+                     "las demás observaciones pueden generar otras sanciones y adeudos."}
 
 
 @app.get("/api/e/{eid}/documentos/{doc}")
